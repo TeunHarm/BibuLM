@@ -70,6 +70,20 @@ pub struct RemoteModelSummary {
     pub supports_vision: bool,
     #[serde(default)]
     pub supports_reasoning: bool,
+    #[serde(default)]
+    pub supports_tools: bool,
+    #[serde(default)]
+    pub supports_reasoning_effort: bool,
+    #[serde(default)]
+    pub supports_enable_thinking: bool,
+    #[serde(default)]
+    pub is_embedding: bool,
+    #[serde(default)]
+    pub configured_context_length: Option<u32>,
+    #[serde(default)]
+    pub configured_max_output_tokens: Option<u32>,
+    #[serde(default)]
+    pub reasoning_field: Option<String>,
     pub placement_status: Option<String>,
 }
 

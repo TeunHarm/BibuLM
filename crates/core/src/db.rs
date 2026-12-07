@@ -305,6 +305,24 @@ impl Database {
         }
     }
 
+    pub fn list_model_presets(&self) -> Result<std::collections::HashMap<String, LoadConfig>, DbError> {
+        let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
+        let mut stmt = conn.prepare("SELECT model_id, config_json FROM model_presets")?;
+        let rows = stmt.query_map([], |r| {
+            let model_id: String = r.get(0)?;
+            let json: String = r.get(1)?;
+            Ok((model_id, json))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (model_id, json) = row?;
+            if let Ok(cfg) = serde_json::from_str::<LoadConfig>(&json) {
+                out.insert(model_id, cfg);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn save_model_preset(&self, model_id: &str, config: &LoadConfig) -> Result<(), DbError> {
         let conn = self.conn.lock().map_err(|_| DbError::LockPoisoned)?;
         let json = serde_json::to_string(config)?;

@@ -4,6 +4,7 @@
 
 pub mod anthropic;
 pub mod jit;
+pub(crate) mod model_catalog;
 pub mod proxy;
 pub mod router;
 

@@ -200,6 +200,7 @@ pub fn build_router(ctx: GatewayContext) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .route("/v1/models", get(list_models_handler))
+        .route("/bibulm/models", get(bibulm_models_handler))
         .route("/v1/chat/completions", post(openai_proxy_handler))
         .route("/v1/completions", post(openai_proxy_handler))
         .route("/v1/embeddings", post(openai_proxy_handler))
@@ -265,7 +266,7 @@ fn is_verified_link_request(ctx: &GatewayContext, headers: &HeaderMap) -> bool {
         .is_some_and(|secret| link.verify_secret(secret))
 }
 
-fn is_inbound_peer_request(ctx: &GatewayContext, headers: &HeaderMap) -> bool {
+pub(crate) fn is_inbound_peer_request(ctx: &GatewayContext, headers: &HeaderMap) -> bool {
     is_verified_link_request(ctx, headers)
         || headers
             .get(DIRECT_PEER_HEADER)
@@ -504,6 +505,13 @@ async fn list_models_handler(
     .into_response()
 }
 
+async fn bibulm_models_handler(
+    State(ctx): State<Arc<GatewayContext>>,
+    headers: HeaderMap,
+) -> Response {
+    crate::model_catalog::list_bibulm_models_handler(ctx, headers).await
+}
+
 async fn link_info_handler(State(ctx): State<Arc<GatewayContext>>) -> Response {
     let settings = ctx.settings.read().await.clone();
     let hw = ctx.hw_snapshot.read().await.clone();
@@ -531,45 +539,55 @@ async fn link_info_handler(State(ctx): State<Arc<GatewayContext>>) -> Response {
 
     if expose {
         let loaded = ctx.supervisor.list_loaded().await;
+        let locals = ctx.cached_local_models().await;
+        let presets = ctx.db.list_model_presets().unwrap_or_default();
+        let global_max_tokens = settings.default_sampling.max_tokens;
         let mut loaded_ids = BTreeSet::new();
-        let mut loaded_key_pairs = Vec::new();
+
         for m in &loaded {
             let id = m.alias.clone().unwrap_or_else(|| m.model_id.clone());
             loaded_ids.insert(id.clone());
             loaded_ids.insert(m.model_id.clone());
-            loaded_key_pairs.push((m.model_id.clone(), id.clone()));
+            let matched_local = crate::model_catalog::find_matching_local(m, &locals);
+            if let Some(local) = matched_local {
+                loaded_ids.insert(local.id.clone());
+            }
+            let caps = crate::model_catalog::summarize_local_capabilities(
+                Some(&m.load_config),
+                matched_local,
+                global_max_tokens,
+            );
             loaded_models.push(RemoteModelSummary {
                 id,
                 display_name: m.display_name.clone(),
                 loaded: true,
-                quantization: None,
-                architecture: None,
-                size_bytes: 0,
-                max_context_length: Some(m.load_config.ctx_size),
-                supports_vision: m.load_config.enable_vision,
-                supports_reasoning: m.load_config.reasoning.enable_thinking.unwrap_or(false),
+                quantization: matched_local.and_then(|l| l.quantization.clone()),
+                architecture: matched_local.and_then(|l| l.architecture.clone()),
+                size_bytes: matched_local.map_or(0, |l| l.size_bytes),
+                max_context_length: Some(caps.context_length),
+                supports_vision: caps.supports_vision,
+                supports_reasoning: caps.supports_reasoning,
+                supports_tools: caps.supports_tools,
+                supports_reasoning_effort: caps.supports_reasoning_effort,
+                supports_enable_thinking: caps.supports_enable_thinking,
+                is_embedding: caps.is_embedding,
+                configured_context_length: Some(caps.context_length),
+                configured_max_output_tokens: Some(caps.max_output_tokens),
+                reasoning_field: caps.reasoning_field,
                 placement_status: Some(format!("{:?}", m.placement_status).to_ascii_lowercase()),
             });
         }
 
-        for local in ctx.cached_local_models().await {
+        for local in locals {
             if loaded_ids.contains(&local.id) {
-                // Enrich loaded model summary with GGUF metadata when available
-                if let Some((idx, _)) = loaded_key_pairs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (mid, alias))| *mid == local.id || *alias == local.id)
-                    && let Some(entry) = loaded_models.get_mut(idx)
-                {
-                    entry.quantization = local.quantization.clone();
-                    entry.architecture = local.architecture.clone();
-                    entry.size_bytes = local.size_bytes;
-                    entry.supports_vision = entry.supports_vision || local.supports_vision;
-                    entry.supports_reasoning =
-                        entry.supports_reasoning || local.supports_reasoning;
-                }
                 continue;
             }
+            let preset = presets.get(&local.id);
+            let caps = crate::model_catalog::summarize_local_capabilities(
+                preset,
+                Some(&local),
+                global_max_tokens,
+            );
             available_models.push(RemoteModelSummary {
                 id: local.id,
                 display_name: local.display_name,
@@ -578,8 +596,15 @@ async fn link_info_handler(State(ctx): State<Arc<GatewayContext>>) -> Response {
                 architecture: local.architecture,
                 size_bytes: local.size_bytes,
                 max_context_length: local.max_context_length,
-                supports_vision: local.supports_vision,
-                supports_reasoning: local.supports_reasoning,
+                supports_vision: caps.supports_vision,
+                supports_reasoning: caps.supports_reasoning,
+                supports_tools: caps.supports_tools,
+                supports_reasoning_effort: caps.supports_reasoning_effort,
+                supports_enable_thinking: caps.supports_enable_thinking,
+                is_embedding: caps.is_embedding,
+                configured_context_length: Some(caps.context_length),
+                configured_max_output_tokens: Some(caps.max_output_tokens),
+                reasoning_field: caps.reasoning_field,
                 placement_status: None,
             });
         }
